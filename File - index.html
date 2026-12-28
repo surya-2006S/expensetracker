@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Expense Tracker</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+      :root { --bg:#f4f5f7; --card:#fff; --text:#1d2330; --muted:#6b7280; --line:#e5e7eb; --accent:#4f46e5; --in:#15803d; --out:#b91c1c; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#10131a; --card:#1a1f29; --text:#e8eaf0; --muted:#9aa3b2; --line:#2c3341; --accent:#6366f1; --in:#4ade80; --out:#f87171; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--text); }
+main { max-width:640px; margin:auto; padding:16px; }
+header { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+h1 { font-size:1.5rem; } h2 { font-size:1.05rem; margin:0 0 4px; }
+.summary { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.summary div, .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+.summary span { display:block; color:var(--muted); font-size:.8rem; }
+.summary strong { font-size:1.05rem; overflow-wrap:anywhere; }
+.card { margin-top:12px; }
+form { display:grid; gap:8px; }
+input, select, button { font:inherit; padding:10px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); min-width:0; }
+button { cursor:pointer; background:var(--accent); border-color:var(--accent); color:#fff; }
+button.ghost { background:transparent; color:var(--text); border-color:var(--line); }
+.tools { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+ul { list-style:none; padding:0; margin:8px 0 0; }
+li { display:flex; align-items:center; gap:8px; padding:10px 0; border-top:1px solid var(--line); }
+li .info { flex:1; min-width:0; overflow-wrap:anywhere; }
+small { display:block; color:var(--muted); }
+li button { padding:4px 8px; }
+.in { color:var(--in); } .out { color:var(--out); }
+.row { margin-top:10px; font-size:.9rem; }
+.row p { display:flex; justify-content:space-between; margin:0 0 4px; }
+.bar { height:8px; border-radius:4px; background:var(--accent); }
+.empty { color:var(--muted); }
+
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Expense Tracker</h1>
+      <select id="currency" aria-label="Currency">
+        <option value="INR">₹ INR</option>
+        <option value="USD">$ USD</option>
+        <option value="EUR">€ EUR</option>
+        <option value="GBP">£ GBP</option>
+      </select>
+    </header>
+
+    <section class="summary">
+      <div><span>Balance</span><strong id="balance"></strong></div>
+      <div><span>Income</span><strong id="income" class="in"></strong></div>
+      <div><span>Expenses</span><strong id="expense" class="out"></strong></div>
+    </section>
+
+    <form id="form" class="card">
+      <h2 id="form-title">Add transaction</h2>
+      <select id="type" aria-label="Type">
+        <option value="expense">Expense</option>
+        <option value="income">Income</option>
+      </select>
+      <input id="desc" placeholder="Description" maxlength="60" required>
+      <input id="amount" type="number" placeholder="Amount" min="0.01" step="0.01" inputmode="decimal" required>
+      <select id="category" aria-label="Category">
+        <option>Food</option><option>Transport</option><option>Rent</option>
+        <option>Bills</option><option>Shopping</option><option>Health</option>
+        <option>Entertainment</option><option>Salary</option><option>Other</option>
+      </select>
+      <input id="date" type="date" aria-label="Date" required>
+      <button type="submit" id="save">Add</button>
+      <button type="button" id="cancel" class="ghost" hidden>Cancel</button>
+    </form>
+
+    <section class="card">
+      <h2>Spending by category</h2>
+      <div id="chart"></div>
+    </section>
+
+    <section class="card">
+      <h2>History</h2>
+      <div class="tools">
+        <input id="month" type="month" aria-label="Filter by month">
+        <button type="button" id="all" class="ghost">All time</button>
+        <button type="button" id="export" class="ghost">Export CSV</button>
+      </div>
+      <ul id="list"></ul>
+    </section>
+  </main>
+  <script src="script.js"></script>
+</body>
+</html>
+<script>
+    const $ = id => document.getElementById(id);
+const KEY = 'expense-tracker-v1';
+
+let data = [];
+try { data = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
+let editing = null;
+
+const today = () => {
+  const d = new Date();
+  return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+};
+const money = n => new Intl.NumberFormat('en-IN', { style: 'currency', currency: $('currency').value }).format(n);
+
+function store(key, value) {
+  try { localStorage.setItem(key, value); }
+  catch { alert('Could not save. Browser storage is unavailable or full.'); }
+}
+
+// Build elements with textContent so user input is never treated as HTML
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function render() {
+  const month = $('month').value;
+  const items = data
+    .filter(t => !month || t.date.startsWith(month))
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  // Sum in paise/cents to avoid floating point errors
+  const sum = type => items.filter(t => t.type === type)
+    .reduce((s, t) => s + Math.round(t.amount * 100), 0) / 100;
+  const income = sum('income'), expense = sum('expense');
+  $('income').textContent = money(income);
+  $('expense').textContent = money(expense);
+  $('balance').textContent = money(income - expense);
+
+  const totals = {};
+  items.filter(t => t.type === 'expense')
+    .forEach(t => totals[t.category] = (totals[t.category] || 0) + t.amount);
+  const max = Math.max(...Object.values(totals), 0);
+  const rows = Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([name, value]) =>
+    el('div', { className: 'row' },
+      el('p', {}, el('span', { textContent: name }), el('span', { textContent: money(value) })),
+      el('div', { className: 'bar', style: `width:${value / max * 100}%` })));
+  $('chart').replaceChildren(...(rows.length ? rows : [el('p', { className: 'empty', textContent: 'No expenses yet.' })]));
+
+  const list = items.map(t => el('li', {},
+    el('div', { className: 'info' }, t.desc, el('small', { textContent: `${t.category} · ${t.date}` })),
+    el('strong', { className: t.type === 'income' ? 'in' : 'out', textContent: (t.type === 'income' ? '+' : '−') + money(t.amount) }),
+    el('button', { className: 'ghost', textContent: '✎', ariaLabel: 'Edit', onclick: () => edit(t) }),
+    el('button', { className: 'ghost', textContent: '✕', ariaLabel: 'Delete', onclick: () => remove(t) })));
+  $('list').replaceChildren(...(list.length ? list : [el('li', { className: 'empty', textContent: 'No transactions yet.' })]));
+}
+
+function edit(t) {
+  editing = t.id;
+  for (const f of ['type', 'desc', 'amount', 'category', 'date']) $(f).value = t[f];
+  $('form-title').textContent = 'Edit transaction';
+  $('save').textContent = 'Save';
+  $('cancel').hidden = false;
+  $('form').scrollIntoView({ behavior: 'smooth' });
+}
+
+function reset() {
+  editing = null;
+  $('form').reset();
+  $('date').value = today();
+  $('form-title').textContent = 'Add transaction';
+  $('save').textContent = 'Add';
+  $('cancel').hidden = true;
+}
+
+function remove(t) {
+  if (!confirm(`Delete "${t.desc}"?`)) return;
+  data = data.filter(x => x.id !== t.id);
+  if (editing === t.id) reset();
+  store(KEY, JSON.stringify(data));
+  render();
+}
+
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const t = {
+    id: editing || Date.now().toString(36) + Math.random().toString(36).slice(2),
+    type: $('type').value,
+    desc: $('desc').value.trim(),
+    amount: Math.round(Number($('amount').value) * 100) / 100,
+    category: $('category').value,
+    date: $('date').value
+  };
+  if (!t.desc || !(t.amount > 0)) return;
+  data = editing ? data.map(x => x.id === editing ? t : x) : [...data, t];
+  store(KEY, JSON.stringify(data));
+  if ($('month').value) $('month').value = t.date.slice(0, 7);
+  reset();
+  render();
+};
+
+$('type').onchange = () => $('category').value = $('type').value === 'income' ? 'Salary' : 'Food';
+$('cancel').onclick = reset;
+$('month').onchange = render;
+$('all').onclick = () => { $('month').value = ''; render(); };
+$('currency').onchange = () => { store(KEY + '-currency', $('currency').value); render(); };
+
+$('export').onclick = () => {
+  // Prefix formula characters so spreadsheets don't execute them
+  const cell = v => `"${String(v).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
+  const fields = ['date', 'type', 'category', 'desc', 'amount'];
+  const csv = [fields, ...data.map(t => fields.map(f => t[f]))].map(r => r.map(cell).join(',')).join('\n');
+  const a = el('a', { href: URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' })), download: 'expenses.csv' });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+try { $('currency').value = localStorage.getItem(KEY + '-currency') || 'INR'; } catch {}
+reset();
+render();
+
+</script>
